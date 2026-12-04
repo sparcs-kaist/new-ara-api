@@ -98,10 +98,13 @@ class Notification(MetaDataModel):
             return "익명"
 
     @staticmethod
-    def get_buddy_display_name(article: Article, profile: UserProfile):
+    def get_buddy_display_name(comment: Comment) -> str | None:
         """Buddy 푸시에 담을 이름. 익명이면 None 이라 앱이 그 언어로 "익명" 을 쓴다."""
-        if article.name_type in (NameType.REALNAME, NameType.REGULAR):
-            return Notification.get_display_name(article, profile)
+        profile = comment.created_by.profile
+        if comment.name_type == NameType.REGULAR:
+            return profile.nickname
+        if comment.name_type == NameType.REALNAME:
+            return profile.realname
         return None
 
     @classmethod
@@ -144,9 +147,7 @@ class Notification(MetaDataModel):
                     notification=notification,
                     article=_parent_article,
                     comment=_comment,
-                    display_name=cls.get_buddy_display_name(
-                        _parent_article, _comment.created_by.profile
-                    ),
+                    display_name=cls.get_buddy_display_name(_comment),
                 )
                 buddy_pushed_user_ids.add(_parent_article.created_by_id)
             if not is_blocked and UserNotificationPreference.filter_push_targets(
@@ -186,9 +187,7 @@ class Notification(MetaDataModel):
                     notification=notification,
                     article=_parent_article,
                     comment=_comment,
-                    display_name=cls.get_buddy_display_name(
-                        _parent_article, _comment.created_by.profile
-                    ),
+                    display_name=cls.get_buddy_display_name(_comment),
                 )
             if _comment.parent_comment.created_by_id not in pushed_user_ids and (
                 not is_blocked

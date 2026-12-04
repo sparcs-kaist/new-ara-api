@@ -1,9 +1,11 @@
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 from django.test import override_settings
 from rest_framework.test import APIClient
 
+from apps.core.buddy_push import ARA_COMMENT, BODY_MAX_LENGTH, build_payload
 from apps.core.models import (
     Article,
     Block,
@@ -13,7 +15,7 @@ from apps.core.models import (
     NotificationReadLog,
 )
 from apps.core.models.board import NameType
-from apps.user.models import UserNotificationPreference
+from apps.user.models import UserNotificationPreference, UserProfile
 from tests.conftest import RequestSetting, TestCase, Utils
 
 
@@ -155,7 +157,6 @@ class TestNotificationReadLog(TestCase, RequestSetting):
         )
 
 
-
 BUDDY_SETTINGS = dict(
     BUDDY_NOTIFICATION_API_BASE_URL="https://buddy.example/",
     BUDDY_NOTIFICATION_API_KEY="ara-key",
@@ -186,7 +187,9 @@ class TestBuddyPush(TestCase, RequestSetting):
     def test_comment_on_my_article(self):
         payloads = self._payloads(
             lambda: Comment.objects.create(
-                content="댓글입니다.", created_by=self.user2, parent_article=self.article
+                content="댓글입니다.",
+                created_by=self.user2,
+                parent_article=self.article,
             )
         )
 
@@ -257,12 +260,75 @@ class TestBuddyPush(TestCase, RequestSetting):
 
         payloads = self._payloads(
             lambda: Comment.objects.create(
-                content="댓글입니다.", created_by=self.user2, parent_article=article
+                content="댓글입니다.",
+                created_by=self.user2,
+                parent_article=article,
+                name_type=NameType.ANONYMOUS,
             )
         )
 
         assert payloads[0]["subtitle_loc_key"] == "ARA_COMMENT_ANONYMOUS"
         assert payloads[0]["subtitle_loc_args"] == []
+
+    def test_admin_comment_on_realname_article_uses_nickname(self):
+        UserProfile.objects.filter(user=self.user2).update(
+            group=UserProfile.UserGroup.COMMUNICATION_BOARD_ADMIN
+        )
+        for is_reply in (False, True):
+            with self.subTest(is_reply=is_reply):
+                article = Article.objects.create(
+                    title="실명 글입니다.",
+                    content="본문입니다.",
+                    parent_board=self.board,
+                    created_by=self.user,
+                    name_type=NameType.REALNAME,
+                )
+                data = {"content": "관리자 답변입니다."}
+                if is_reply:
+                    parent = Comment.objects.create(
+                        content="부모 댓글입니다.",
+                        created_by=self.user,
+                        parent_article=article,
+                        name_type=NameType.REALNAME,
+                    )
+                    data["parent_comment"] = parent.id
+                else:
+                    data["parent_article"] = article.id
+
+                def create_comment():
+                    result = self.http_request(
+                        self.user2, "post", "comments", data=data
+                    )
+                    assert result.status_code == 201, result.data
+
+                payloads = self._payloads(create_comment)
+
+                assert len(payloads) == 1
+                payload = payloads[0]
+                comment = Comment.objects.get(pk=payload["data"]["comment_id"])
+                assert comment.name_type == NameType.REGULAR
+                assert self.user2.profile.nickname != self.user2.profile.realname
+                assert payload["subtitle_loc_args"] == [self.user2.profile.nickname]
+                assert payload["category"] == ("ara_reply" if is_reply else ARA_COMMENT)
+
+    def test_realname_comment_uses_realname(self):
+        article = Article.objects.create(
+            title="실명 글입니다.",
+            content="본문입니다.",
+            parent_board=self.board,
+            created_by=self.user,
+            name_type=NameType.REALNAME,
+        )
+        payloads = self._payloads(
+            lambda: Comment.objects.create(
+                content="실명 댓글입니다.",
+                created_by=self.user2,
+                parent_article=article,
+                name_type=NameType.REALNAME,
+            )
+        )
+
+        assert payloads[0]["subtitle_loc_args"] == [self.user2.profile.realname]
 
     def test_ara_push_preference_does_not_mute_buddy(self):
         UserNotificationPreference.objects.create(
@@ -271,7 +337,9 @@ class TestBuddyPush(TestCase, RequestSetting):
 
         payloads = self._payloads(
             lambda: Comment.objects.create(
-                content="댓글입니다.", created_by=self.user2, parent_article=self.article
+                content="댓글입니다.",
+                created_by=self.user2,
+                parent_article=self.article,
             )
         )
 
@@ -282,7 +350,9 @@ class TestBuddyPush(TestCase, RequestSetting):
 
         payloads = self._payloads(
             lambda: Comment.objects.create(
-                content="댓글입니다.", created_by=self.user2, parent_article=self.article
+                content="댓글입니다.",
+                created_by=self.user2,
+                parent_article=self.article,
             )
         )
 
@@ -294,7 +364,9 @@ class TestBuddyPush(TestCase, RequestSetting):
 
         payloads = self._payloads(
             lambda: Comment.objects.create(
-                content="댓글입니다.", created_by=self.user2, parent_article=self.article
+                content="댓글입니다.",
+                created_by=self.user2,
+                parent_article=self.article,
             )
         )
 
@@ -304,7 +376,9 @@ class TestBuddyPush(TestCase, RequestSetting):
     def test_nothing_is_sent_without_settings(self):
         payloads = self._payloads(
             lambda: Comment.objects.create(
-                content="댓글입니다.", created_by=self.user2, parent_article=self.article
+                content="댓글입니다.",
+                created_by=self.user2,
+                parent_article=self.article,
             )
         )
 
@@ -320,7 +394,9 @@ def test_send_sync_posts_to_buddy_with_the_api_key():
         send_sync({"user_uid": "uid-1", "category": "ara_comment"})
 
     post.assert_called_once()
-    assert post.call_args.args[0] == "https://buddy.example/v1/notification/external/send"
+    assert (
+        post.call_args.args[0] == "https://buddy.example/v1/notification/external/send"
+    )
     assert post.call_args.kwargs["headers"] == {"X-NOTIFICATION-API-KEY": "ara-key"}
     assert post.call_args.kwargs["json"]["category"] == "ara_comment"
 
@@ -330,3 +406,27 @@ def test_long_article_titles_are_shortened_for_the_push():
 
     assert _push_title("  Shuttle\n times? ") == "Shuttle times?"
     assert _push_title("가" * 60) == "가" * 49 + "…"
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("<p>안녕 <strong>친구</strong>!</p><p>다음<br>줄</p>", "안녕 친구! 다음 줄"),
+        ("A &amp; B &lt; 3 &#128512;", "A & B < 3 😀"),
+        ("코<strong>드</strong>", "코드"),
+        ("&lt;b&gt;글자&lt;/b&gt;", "<b>글자</b>"),
+        ("<p>" + "&amp;" * (BODY_MAX_LENGTH + 1) + "</p>", "&" * BODY_MAX_LENGTH),
+        ("", ""),
+    ],
+)
+def test_buddy_payload_body_is_plain_text(content, expected):
+    payload = build_payload(
+        category=ARA_COMMENT,
+        recipient_uid="uid-1",
+        notification=SimpleNamespace(id=1),
+        article=SimpleNamespace(id=2, title="글 제목"),
+        comment=SimpleNamespace(id=3, content=content, parent_comment_id=None),
+        display_name="작성자",
+    )
+
+    assert payload["body"] == expected

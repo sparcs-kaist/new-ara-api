@@ -26,6 +26,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Optional
 
+from bs4 import BeautifulSoup
 from django.conf import settings
 from django.db import transaction
 
@@ -38,7 +39,7 @@ log = logging.getLogger(__name__)
 ARA_COMMENT = "ara_comment"
 ARA_REPLY = "ara_reply"
 
-# 부제목 loc key ("%@ 님의 댓글"). 익명 글은 이름 대신 앱이 "익명" 을 그 언어로 쓴다.
+# 부제목 loc key ("%@ 님의 댓글"). 익명 댓글은 이름 대신 앱이 "익명" 을 그 언어로 쓴다.
 _SUBTITLE_LOC_KEYS = {
     (ARA_COMMENT, False): "ARA_COMMENT",
     (ARA_COMMENT, True): "ARA_COMMENT_ANONYMOUS",
@@ -85,7 +86,7 @@ def build_payload(
         "title": _push_title(article.title),
         "subtitle_loc_key": _SUBTITLE_LOC_KEYS[(category, is_anonymous)],
         "subtitle_loc_args": [] if is_anonymous else [display_name],
-        "body": (comment.content or "")[:BODY_MAX_LENGTH],
+        "body": _push_body(comment.content),
         "data": data,
         "options": {
             # 같은 글의 알림은 기기에서 한 묶음으로
@@ -100,6 +101,17 @@ def _push_title(title: Optional[str]) -> str:
     if len(title) <= PUSH_TITLE_MAX_LENGTH:
         return title
     return title[: PUSH_TITLE_MAX_LENGTH - 1] + "…"
+
+
+def _push_body(content: Optional[str]) -> str:
+    document = BeautifulSoup(content or "", "html5lib")
+    # 문단/줄바꿈 경계만 띄워 인라인 서식 사이의 글자는 그대로 이어 붙인다.
+    for boundary in document.find_all(
+        "br p div li blockquote pre h1 h2 h3 h4 h5 h6 tr td th".split()
+    ):
+        boundary.insert_after("\n")
+    # 파서가 HTML 엔티티도 해석하므로 평문으로 변환한 다음 길이를 제한한다.
+    return " ".join(document.get_text().split())[:BODY_MAX_LENGTH]
 
 
 def enqueue_buddy_push(
@@ -140,7 +152,10 @@ def send_sync(payload: dict) -> None:
     """celery task 가 부르는 실제 전송. 실패는 기록만 하고 넘긴다."""
     import requests
 
-    url = settings.BUDDY_NOTIFICATION_API_BASE_URL.rstrip("/") + "/v1/notification/external/send"
+    url = (
+        settings.BUDDY_NOTIFICATION_API_BASE_URL.rstrip("/")
+        + "/v1/notification/external/send"
+    )
     response = requests.post(
         url,
         json=payload,
