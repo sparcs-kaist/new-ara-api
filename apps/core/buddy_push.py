@@ -10,7 +10,7 @@ Buddy 앱의 알림 목록에도 남긴다. 사용자는 SSO uid (`UserProfile.u
   Buddy 를 쓰지 않는 사용자는 Buddy 가 404 로 답하고, 그것은 정상이다.
 - 제목은 글 제목, 부제목은 누가 댓글을 달았는지 (앱이 사용자 언어로 만들도록
   loc key 로 보낸다), 본문은 댓글이다. Android 알림에는 부제목이 없어, Buddy 가
-  부제목을 Android 의 제목으로 쓴다.
+  본문을 "이름: 댓글" 로 보낸다 (익명이면 댓글만).
 
 Buddy payload data 컨벤션 (Buddy 앱과 약속):
 - `category`: "ara_comment" | "ara_reply"

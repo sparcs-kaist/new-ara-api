@@ -230,7 +230,7 @@ class TestBuddyPush(TestCase, RequestSetting):
         assert reply["subtitle_loc_key"] == "ARA_REPLY"
         assert reply["data"]["parent_comment_id"] == str(parent.id)
 
-    def test_reply_to_my_own_comment_on_my_article_is_pushed_once(self):
+    def test_reply_to_my_own_comment_on_my_article_is_pushed_once_as_a_reply(self):
         parent = Comment.objects.create(
             content="자답입니다.", created_by=self.user, parent_article=self.article
         )
@@ -241,7 +241,8 @@ class TestBuddyPush(TestCase, RequestSetting):
             )
         )
 
-        assert [payload["category"] for payload in payloads] == ["ara_comment"]
+        assert [payload["category"] for payload in payloads] == ["ara_reply"]
+        assert payloads[0]["user_uid"] == "uid-1"
 
     def test_anonymous_article_sends_no_name(self):
         # The class's article is shared by every test, so this one gets its own.

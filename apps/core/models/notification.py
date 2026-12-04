@@ -131,7 +131,13 @@ class Notification(MetaDataModel):
             is_blocked = Block.is_blocked(
                 blocked_by=_parent_article.created_by, user=_comment.created_by
             )
-            if not is_blocked:
+            # 내 글의 내 댓글에 달린 답글은 아래에서 답글로 한 번만 보낸다 (피드와 같이).
+            # 그래야 답글 알림 설정을 따른다.
+            reply_notifies_author = (
+                _comment.parent_comment is not None
+                and _comment.parent_comment.created_by_id == _parent_article.created_by_id
+            )
+            if not is_blocked and not reply_notifies_author:
                 enqueue_buddy_push(
                     category=ARA_COMMENT,
                     recipient=_parent_article.created_by,
