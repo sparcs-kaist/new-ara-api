@@ -106,6 +106,16 @@ def send_push_to_users(user_ids: list, title: str, body: str, data: dict | None 
 
 
 @celery_app.task
+def send_buddy_push(payload: dict):
+    # send_push_to_user 와 같이 실패를 swallow 해서 retry 폭탄을 막는다.
+    try:
+        from apps.core.buddy_push import send_sync
+        send_sync(payload)
+    except Exception:
+        log.exception("send_buddy_push failed (category=%s)", (payload or {}).get("category"))
+
+
+@celery_app.task
 def sweep_delivery_deadlines():
     from apps.delivery.models import DeliveryParty
     DeliveryParty.sweep_deadlines()

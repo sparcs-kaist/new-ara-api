@@ -29,4 +29,8 @@ env = environ.Env(
 
     # OTL backend (course sync). 환경별 기본값은 settings/prod, settings/dev 에서.
     OTL_API_BASE_URL=(str, os_environ.get("OTL_API_BASE_URL", "")),
+
+    # Buddy 앱 푸시 (apps/core/buddy_push.py). 둘 다 있어야 보낸다.
+    BUDDY_NOTIFICATION_API_BASE_URL=(str, os_environ.get("BUDDY_NOTIFICATION_API_BASE_URL", "")),
+    BUDDY_NOTIFICATION_API_KEY=(str, os_environ.get("BUDDY_NOTIFICATION_API_KEY", "")),
 )

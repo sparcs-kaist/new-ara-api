@@ -1,8 +1,19 @@
+from unittest import mock
+
 import pytest
 from django.test import override_settings
 from rest_framework.test import APIClient
 
-from apps.core.models import Article, Board, Comment, Notification, NotificationReadLog
+from apps.core.models import (
+    Article,
+    Block,
+    Board,
+    Comment,
+    Notification,
+    NotificationReadLog,
+)
+from apps.core.models.board import NameType
+from apps.user.models import UserNotificationPreference
 from tests.conftest import RequestSetting, TestCase, Utils
 
 
@@ -142,3 +153,179 @@ class TestNotificationReadLog(TestCase, RequestSetting):
             notification_read_log.count()
             == notification_read_log.filter(is_read=True).count()
         )
+
+
+
+BUDDY_SETTINGS = dict(
+    BUDDY_NOTIFICATION_API_BASE_URL="https://buddy.example/",
+    BUDDY_NOTIFICATION_API_KEY="ara-key",
+)
+
+
+@override_settings(**BUDDY_SETTINGS)
+@pytest.mark.usefixtures(
+    "set_user_client", "set_user_client2", "set_board", "set_articles"
+)
+class TestBuddyPush(TestCase, RequestSetting):
+    def setUp(self):
+        for user, uid in ((self.user, "uid-1"), (self.user2, "uid-2")):
+            user.profile.uid = uid
+            user.profile.save()
+        self.user3 = Utils.create_user(
+            username="User3", email="user3@sparcs.org", nickname="User3"
+        )
+
+    def _payloads(self, create):
+        with mock.patch(
+            "apps.core.management.tasks.send_buddy_push.apply_async"
+        ) as apply_async:
+            with self.captureOnCommitCallbacks(execute=True):
+                create()
+        return [call.kwargs["kwargs"]["payload"] for call in apply_async.call_args_list]
+
+    def test_comment_on_my_article(self):
+        payloads = self._payloads(
+            lambda: Comment.objects.create(
+                content="댓글입니다.", created_by=self.user2, parent_article=self.article
+            )
+        )
+
+        assert len(payloads) == 1
+        payload = payloads[0]
+        comment = Comment.objects.get(created_by=self.user2)
+        notification = Notification.objects.get(type="article_commented")
+        assert payload == {
+            "user_uid": "uid-1",
+            "category": "ara_comment",
+            "title": self.article.title,
+            "subtitle_loc_key": "ARA_COMMENT",
+            "subtitle_loc_args": [self.user2.profile.nickname],
+            "body": "댓글입니다.",
+            "data": {
+                "category": "ara_comment",
+                "article_id": str(self.article.id),
+                "article_title": self.article.title,
+                "comment_id": str(comment.id),
+                "ara_notification_id": str(notification.id),
+            },
+            "options": {"thread_id": f"ara-post-{self.article.id}", "sound": "default"},
+        }
+
+    def test_reply_notifies_the_article_author_and_the_comment_author(self):
+        parent = Comment.objects.create(
+            content="댓글입니다.", created_by=self.user2, parent_article=self.article
+        )
+
+        payloads = self._payloads(
+            lambda: Comment.objects.create(
+                content="대댓글입니다.", created_by=self.user3, parent_comment=parent
+            )
+        )
+
+        by_category = {payload["category"]: payload for payload in payloads}
+        assert set(by_category) == {"ara_comment", "ara_reply"}
+        assert by_category["ara_comment"]["user_uid"] == "uid-1"
+        reply = by_category["ara_reply"]
+        assert reply["user_uid"] == "uid-2"
+        assert reply["subtitle_loc_key"] == "ARA_REPLY"
+        assert reply["data"]["parent_comment_id"] == str(parent.id)
+
+    def test_reply_to_my_own_comment_on_my_article_is_pushed_once(self):
+        parent = Comment.objects.create(
+            content="자답입니다.", created_by=self.user, parent_article=self.article
+        )
+
+        payloads = self._payloads(
+            lambda: Comment.objects.create(
+                content="대댓글입니다.", created_by=self.user3, parent_comment=parent
+            )
+        )
+
+        assert [payload["category"] for payload in payloads] == ["ara_comment"]
+
+    def test_anonymous_article_sends_no_name(self):
+        # The class's article is shared by every test, so this one gets its own.
+        article = Article.objects.create(
+            title="익명 글입니다.",
+            content="익명 내용입니다.",
+            content_text="익명 텍스트",
+            parent_board=self.board,
+            created_by=self.user,
+            name_type=NameType.ANONYMOUS,
+        )
+
+        payloads = self._payloads(
+            lambda: Comment.objects.create(
+                content="댓글입니다.", created_by=self.user2, parent_article=article
+            )
+        )
+
+        assert payloads[0]["subtitle_loc_key"] == "ARA_COMMENT_ANONYMOUS"
+        assert payloads[0]["subtitle_loc_args"] == []
+
+    def test_ara_push_preference_does_not_mute_buddy(self):
+        UserNotificationPreference.objects.create(
+            user=self.user, article_commented=False
+        )
+
+        payloads = self._payloads(
+            lambda: Comment.objects.create(
+                content="댓글입니다.", created_by=self.user2, parent_article=self.article
+            )
+        )
+
+        assert len(payloads) == 1
+
+    def test_blocked_commenter_is_not_pushed(self):
+        Block.objects.create(blocked_by=self.user, user=self.user2)
+
+        payloads = self._payloads(
+            lambda: Comment.objects.create(
+                content="댓글입니다.", created_by=self.user2, parent_article=self.article
+            )
+        )
+
+        assert payloads == []
+
+    def test_users_without_an_sso_uid_are_skipped(self):
+        self.user.profile.uid = None
+        self.user.profile.save()
+
+        payloads = self._payloads(
+            lambda: Comment.objects.create(
+                content="댓글입니다.", created_by=self.user2, parent_article=self.article
+            )
+        )
+
+        assert payloads == []
+
+    @override_settings(BUDDY_NOTIFICATION_API_KEY="")
+    def test_nothing_is_sent_without_settings(self):
+        payloads = self._payloads(
+            lambda: Comment.objects.create(
+                content="댓글입니다.", created_by=self.user2, parent_article=self.article
+            )
+        )
+
+        assert payloads == []
+
+
+@override_settings(**BUDDY_SETTINGS)
+def test_send_sync_posts_to_buddy_with_the_api_key():
+    from apps.core.buddy_push import send_sync
+
+    with mock.patch("requests.post") as post:
+        post.return_value.status_code = 404
+        send_sync({"user_uid": "uid-1", "category": "ara_comment"})
+
+    post.assert_called_once()
+    assert post.call_args.args[0] == "https://buddy.example/v1/notification/external/send"
+    assert post.call_args.kwargs["headers"] == {"X-NOTIFICATION-API-KEY": "ara-key"}
+    assert post.call_args.kwargs["json"]["category"] == "ara_comment"
+
+
+def test_long_article_titles_are_shortened_for_the_push():
+    from apps.core.buddy_push import _push_title
+
+    assert _push_title("  Shuttle\n times? ") == "Shuttle times?"
+    assert _push_title("가" * 60) == "가" * 49 + "…"

@@ -8,6 +8,7 @@ from django.utils.functional import cached_property
 
 from apps.core.models import Article, Block, Comment
 from apps.core.models.board import NameType
+from apps.core.buddy_push import ARA_COMMENT, ARA_REPLY, enqueue_buddy_push
 from apps.core.push import (
     URGENT_QUEUE,
     enqueue_push_for_notification,
@@ -96,12 +97,21 @@ class Notification(MetaDataModel):
         else:
             return "익명"
 
+    @staticmethod
+    def get_buddy_display_name(article: Article, profile: UserProfile):
+        """Buddy 푸시에 담을 이름. 익명이면 None 이라 앱이 그 언어로 "익명" 을 쓴다."""
+        if article.name_type in (NameType.REALNAME, NameType.REGULAR):
+            return Notification.get_display_name(article, profile)
+        return None
+
     @classmethod
     def notify_commented(cls, comment):
         from apps.core.models import NotificationReadLog
         from apps.user.models import UserNotificationPreference
 
         pushed_user_ids: set[int] = set()
+        # Buddy 앱은 기기별 설정을 Buddy 가 따르므로 Ara 의 푸시 설정과 따로 센다.
+        buddy_pushed_user_ids: set[int] = set()
 
         def notify_article_commented(_parent_article: Article, _comment: Comment):
             name = cls.get_display_name(_parent_article, _comment.created_by.profile)
@@ -118,9 +128,22 @@ class Notification(MetaDataModel):
                 read_by=_parent_article.created_by,
                 notification=notification,
             )
-            if not Block.is_blocked(
+            is_blocked = Block.is_blocked(
                 blocked_by=_parent_article.created_by, user=_comment.created_by
-            ) and UserNotificationPreference.filter_push_targets(
+            )
+            if not is_blocked:
+                enqueue_buddy_push(
+                    category=ARA_COMMENT,
+                    recipient=_parent_article.created_by,
+                    notification=notification,
+                    article=_parent_article,
+                    comment=_comment,
+                    display_name=cls.get_buddy_display_name(
+                        _parent_article, _comment.created_by.profile
+                    ),
+                )
+                buddy_pushed_user_ids.add(_parent_article.created_by_id)
+            if not is_blocked and UserNotificationPreference.filter_push_targets(
                 [_parent_article.created_by_id], "article_commented"
             ):
                 enqueue_push_for_notification(
@@ -143,11 +166,26 @@ class Notification(MetaDataModel):
                 read_by=_comment.parent_comment.created_by,
                 notification=notification,
             )
-            if _comment.parent_comment.created_by_id not in pushed_user_ids and (
-                not Block.is_blocked(
-                    blocked_by=_comment.parent_comment.created_by,
-                    user=_comment.created_by,
+            is_blocked = Block.is_blocked(
+                blocked_by=_comment.parent_comment.created_by,
+                user=_comment.created_by,
+            )
+            if (
+                not is_blocked
+                and _comment.parent_comment.created_by_id not in buddy_pushed_user_ids
+            ):
+                enqueue_buddy_push(
+                    category=ARA_REPLY,
+                    recipient=_comment.parent_comment.created_by,
+                    notification=notification,
+                    article=_parent_article,
+                    comment=_comment,
+                    display_name=cls.get_buddy_display_name(
+                        _parent_article, _comment.created_by.profile
+                    ),
                 )
+            if _comment.parent_comment.created_by_id not in pushed_user_ids and (
+                not is_blocked
             ) and UserNotificationPreference.filter_push_targets(
                 [_comment.parent_comment.created_by_id], "comment_commented"
             ):
